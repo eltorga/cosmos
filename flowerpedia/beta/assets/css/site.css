@@ -93,6 +93,7 @@ h3{font-size:1rem;letter-spacing:-.02em;margin-bottom:8px}
 .detail-modal{display:grid;grid-template-columns:minmax(300px,40%) minmax(0,60%);overflow:hidden}
 .detail-gallery{background:#f6f8f5;padding:18px;display:flex;flex-direction:column;gap:10px;min-width:0}
 .main-image-wrap{position:relative;width:100%;aspect-ratio:1/1;max-height:68vh;border-radius:12px;overflow:hidden;background:#edf2ec}
+.main-image-wrap.has-image{background:#fff}
 .main-image-wrap>img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;display:none}
 .gallery-arrow{position:absolute;top:50%;transform:translateY(-50%);width:35px;height:35px;border:1px solid rgba(255,255,255,.8);border-radius:50%;background:rgba(255,255,255,.85);color:#405444;display:grid;place-items:center;box-shadow:0 2px 8px rgba(0,0,0,.08)}
 .gallery-arrow:hover{background:#fff}
@@ -744,3 +745,133 @@ body.auth-required>.product-page{filter:blur(5px);pointer-events:none;user-selec
 .public-static #staffLoginButton:not(.hidden){display:grid}
 .public-static #profileArea:not(.hidden){display:block}
 body.auth-required .modal#staffLoginModal{display:flex}
+
+/* Flowerpedia v0.3.9 — product detail alignment, page scroll and price simulator */
+.product-page .detail-meta-row{
+  display:flex;
+  flex-direction:column;
+  align-items:flex-start;
+  gap:11px;
+}
+.product-page .detail-meta-row>.detail-field{margin-top:0}
+
+/* Keep horizontal table panning without trapping the page's vertical wheel scroll. */
+.product-page-data-sections .price-table-wrap{
+  width:100%;
+  max-height:none!important;
+  overflow-x:auto;
+  overflow-y:visible;
+  overscroll-behavior:auto!important;
+  border:0;
+  border-radius:0;
+  scrollbar-gutter:stable;
+}
+.product-page-data-sections .farm-price-table{
+  width:100%;
+  min-width:1160px;
+  margin:0 0 13px;
+  border:1px solid var(--line);
+  border-radius:10px;
+  background:#fff;
+}
+.product-page-data-sections .farm-price-table:last-child{margin-bottom:0}
+.product-page-data-sections .farm-price-table .price-table{
+  width:100%;
+  min-width:1160px;
+  table-layout:auto;
+  border-collapse:separate;
+  border-spacing:0;
+}
+.product-page-data-sections .farm-price-table .price-table th{position:static;white-space:nowrap}
+.product-page-data-sections .farm-price-table .price-table th:last-child,
+.product-page-data-sections .farm-price-table .price-table td:last-child{width:58px;text-align:center}
+.product-page-data-sections .farm-price-table .price-table td{white-space:nowrap}
+.price-edit-button{
+  position:relative;
+  display:inline-grid;
+  place-items:center;
+  width:34px;
+  height:32px;
+  padding:0;
+  border:1px solid #dce7dc;
+  border-radius:9px;
+  background:#f7faf6;
+  color:#426b4b;
+}
+.price-edit-button:hover{background:#eaf3e9;border-color:#b9d0b9;transform:translateY(-1px)}
+.price-edit-button .fi-rr-calculator{font-size:1rem}
+.price-edit-button .fi-rr-coins{
+  position:absolute;
+  right:1px;
+  bottom:1px;
+  padding:1px;
+  border-radius:50%;
+  background:#fff;
+  color:#b28a35;
+  font-size:.62rem;
+}
+.price-action-heading{text-align:center!important}
+
+/* Related cards use one shared text height, like the main catalogue grid. */
+.related-product-grid{align-items:stretch;grid-auto-rows:1fr}
+.related-product-grid .product-card{height:100%;display:flex;flex-direction:column}
+.related-product-grid .product-info{flex:1;min-width:0}
+.related-product-grid .product-name{line-height:1.22}
+.related-product-grid .product-category-row,
+.related-product-grid .product-color-row{align-content:flex-start}
+
+/* Admin-only price calculation popup with live saving. */
+.price-editor-modal{
+  width:min(660px,96vw);
+  padding:30px;
+  max-height:92vh;
+  overflow:visible;
+}
+.price-editor-modal h2{margin-bottom:5px;font-size:1.55rem}
+.price-editor-subtitle{margin:0 0 20px;font-size:.8rem}
+.price-editor-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:13px}
+.price-editor-field{display:grid;gap:6px;color:#536053;font-size:.76rem;font-weight:750;min-width:0}
+.price-editor-field>small{display:inline;color:#8a9489;font-size:.66rem;font-weight:650}
+.price-editor-field input{
+  width:100%;min-width:0;height:42px;padding:0 11px;border:1px solid var(--line);border-radius:9px;
+  outline:0;background:#fff;color:var(--ink);font-size:.85rem;font-weight:600;
+}
+.price-editor-field input:focus{border-color:#9fbc9f;box-shadow:0 0 0 3px rgba(71,118,91,.08)}
+.price-box-picker{position:relative;min-width:0}
+.price-box-trigger{
+  display:flex;align-items:center;gap:9px;width:100%;height:42px;padding:0 11px;border:1px solid var(--line);
+  border-radius:9px;background:#fff;color:var(--ink);text-align:left;font-size:.82rem;font-weight:650;
+}
+.price-box-trigger:hover,.price-box-trigger[aria-expanded="true"]{border-color:#9fbc9f}
+.price-box-trigger>i{margin-left:auto;color:#7d897d;font-size:.9rem}
+.price-box-selected-indicator{display:grid;place-items:center;width:11px;flex:none}
+.price-box-selected-indicator .traffic{width:9px;height:9px}
+.price-box-empty-indicator{display:block;width:9px;height:9px;flex:none}
+.price-box-selected-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.price-box-selected-type{margin-left:auto;color:#8a9489;font-size:.64rem;font-weight:650;white-space:nowrap}
+.price-box-menu{
+  position:absolute;z-index:30;top:calc(100% + 6px);left:0;right:0;max-height:275px;overflow-y:auto;
+  padding:6px;border:1px solid #dfe7dd;border-radius:11px;background:#fff;box-shadow:0 14px 35px rgba(31,49,34,.16);
+}
+.price-box-group+.price-box-group{margin-top:5px;padding-top:5px;border-top:1px solid #edf1eb}
+.price-box-group-title{padding:7px 9px 5px;color:#879287;font-size:.61rem;font-weight:850;letter-spacing:.08em;text-transform:uppercase}
+.price-box-option{
+  display:flex;align-items:center;gap:9px;width:100%;min-height:37px;padding:7px 9px;border:0;border-radius:7px;
+  background:transparent;color:#344238;text-align:left;font:inherit;cursor:pointer;
+}
+.price-box-option:hover,.price-box-option.active{background:#f0f6ef}
+.price-box-option-indicator{display:grid;place-items:center;width:11px;flex:none}
+.price-box-option-indicator .traffic{width:9px;height:9px}
+.price-box-option-name{min-width:0;flex:1;font-size:.77rem;font-weight:650;overflow-wrap:anywhere}
+.price-box-option>small{color:#8b968a;font-size:.62rem;font-weight:600;white-space:nowrap}
+.price-box-empty{margin:8px;padding:9px;color:#8b968a;font-size:.75rem}
+.price-editor-error{margin:13px 0 0;padding:10px 12px;border:1px solid #f0d4d0;border-radius:9px;background:#fff4f2;color:#9a4842;font-size:.75rem;line-height:1.45}
+@media(max-width:720px){
+  .price-editor-modal{padding:25px 17px 20px;overflow:auto}
+  .price-editor-grid{grid-template-columns:1fr;gap:10px}
+  .price-box-menu{max-height:230px}
+}
+
+/* Product detail gallery keeps its soft neutral panel; actual image canvas stays white. */
+.detail-gallery,.product-page .detail-gallery{background:#f6f8f5}
+.main-image-wrap.has-image{background:#fff}

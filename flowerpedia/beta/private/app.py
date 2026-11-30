@@ -44,6 +44,7 @@ UPLOAD_DIR = Path(os.environ.get("FLOWERPEDIA_UPLOAD_DIR", str(DATA_DIR / "uploa
 DB_PATH = Path(os.environ.get("FLOWERPEDIA_DB_PATH", str(DATA_DIR / "flowerpedia.sqlite3"))).expanduser()
 WORKBOOK_PATH = Path(os.environ.get("FLOWERPEDIA_WORKBOOK_PATH", str(DATA_DIR / "current_week.xlsx"))).expanduser()
 MAX_UPLOAD_BYTES = 250 * 1024 * 1024
+MEDIA_UPLOAD_LOCK = threading.RLock()
 ALLOWED_IMAGE_EXTENSIONS = {"jpg", "jpeg", "png", "webp", "gif"}
 
 for folder in (DOCS_DIR, DATA_DIR, BACKUP_DIR, UPLOAD_DIR):
@@ -922,7 +923,7 @@ def public_group(group, include_admin_composition=False):
     return item
 
 
-def publish_public_site():
+def publish_public_site(sync_uploads=True):
     """Export a public-safe static snapshot for GitHub Pages after local admin edits."""
     try:
         groups = group_catalog(local_images=True)
@@ -959,6 +960,7 @@ def publish_public_site():
             "ok": True,
             "products": commercial_products,
             "farms": get_farms(),
+            "settings": get_settings(),
             "stats": {"rows": len(get_rows()), "products": len(groups), "farms": len(get_farms())},
             "generatedAt": now_iso(),
         }
@@ -969,7 +971,7 @@ def publish_public_site():
 
         public_uploads = PROJECT_DIR / "assets" / "uploads"
         public_uploads.mkdir(parents=True, exist_ok=True)
-        if UPLOAD_DIR.exists():
+        if sync_uploads and UPLOAD_DIR.exists():
             shutil.copytree(UPLOAD_DIR, public_uploads, dirs_exist_ok=True)
         return {"ok": True, "message": "Catálogo público y catálogo comercial actualizado. Los precios se publican en catalog-commercial.json y no están protegidos de forma segura en GitHub Pages."}
     except Exception as exc:
@@ -1687,6 +1689,7 @@ def api_catalog():
         safe_user = {"id": user["id"], "username": user["username"], "role": user["role"],
                      "avatar": f"/avatar/{quote(user['avatar_path'], safe='/')}" if user.get("avatar_path") else None}
     return jsonify({"ok": True, "products": result, "farms": get_farms(),
+                    "settings": get_settings() if is_admin else None,
                     "user": safe_user, "csrfToken": csrf_token(),
                     "stats": {"rows": len(get_rows()), "products": len(groups), "farms": len(get_farms())}})
 
@@ -1948,31 +1951,46 @@ def api_admin_upload_media(key):
     product = request.form.get("product") or ""
     if make_product_key(category, product) != key:
         return jsonify({"ok": False, "error": "La categoría o el producto no coincide con la clave."}), 400
-    folder = media_folder_for(category, product)
-    folder.mkdir(parents=True, exist_ok=True)
-    images = get_media().get(key, [])
+    # The key must still belong to a real catalogue variety; prevents stale editor uploads.
+    if not find_product_row_by_key(key):
+        return jsonify({"ok": False, "error": "El producto ya no existe o cambió. Recarga el catálogo y vuelve a intentarlo."}), 409
     files = request.files.getlist("images")
     if not files:
         return jsonify({"ok": False, "error": "Selecciona una o varias imágenes."}), 400
-    for file in files:
-        if not file.filename:
-            continue
-        ext = safe_image_ext(file.filename)
-        if not ext:
-            continue
-        original = secure_filename(Path(file.filename).stem)[:40] or slugify(product)
-        filename = f"{len(images)+1:02d}-{slugify(product)[:28]}-{uuid.uuid4().hex[:8]}-{original}.{ext}"
-        target = folder / filename
-        file.save(target)
-        rel = target.relative_to(UPLOAD_DIR).as_posix()
-        images.append({"path": rel})
-    with db_conn() as conn:
-        conn.execute("INSERT OR REPLACE INTO product_media(product_key,images_json) VALUES(?,?)",
-                     (key, json.dumps(images, ensure_ascii=False)))
-    invalidate_catalog_cache()
-    publish_public_site()
-    return jsonify({"ok": True, "images": product_images(key, local=True)})
-
+    with MEDIA_UPLOAD_LOCK:
+        folder = media_folder_for(category, product)
+        folder.mkdir(parents=True, exist_ok=True)
+        images = get_media().get(key, [])
+        added_paths = []
+        for file in files:
+            if not file.filename:
+                continue
+            ext = safe_image_ext(file.filename)
+            if not ext:
+                continue
+            original = secure_filename(Path(file.filename).stem)[:40] or slugify(product)
+            filename = f"{len(images)+1:02d}-{slugify(product)[:28]}-{uuid.uuid4().hex[:8]}-{original}.{ext}"
+            target = folder / filename
+            file.save(target)
+            rel = target.relative_to(UPLOAD_DIR).as_posix()
+            images.append({"path": rel})
+            added_paths.append(rel)
+        if not added_paths:
+            return jsonify({"ok": False, "error": "No se pudo procesar ninguna imagen válida."}), 400
+        with db_conn() as conn:
+            conn.execute("INSERT OR REPLACE INTO product_media(product_key,images_json) VALUES(?,?)",
+                         (key, json.dumps(images, ensure_ascii=False)))
+        invalidate_catalog_cache()
+        publish_result = publish_public_site(sync_uploads=False)
+        # Copy only the new files, instead of rescanning and copying the entire image archive.
+        public_uploads = PROJECT_DIR / "assets" / "uploads"
+        for rel in added_paths:
+            source = UPLOAD_DIR / rel
+            destination = public_uploads / rel
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source, destination)
+        return jsonify({"ok": True, "images": product_images(key, local=True),
+                        "publishWarning": None if publish_result.get("ok") else publish_result.get("message")})
 
 @app.put("/api/admin/media/<key>")
 @admin_required

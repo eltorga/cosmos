@@ -12,6 +12,10 @@ const COLOR_MAP = {
 let catalog=[], farms=[], currentUser=null, currentProfile=null, currentRole='guest', localMode=false, csrfToken='';
 let authReady=false, productPageOpen=false, catalogScrollY=0, searchDebounceTimer=null;
 const VIEW_STORAGE_KEY='flowerpedia_view_v033';
+const PRICE_OVERRIDES_STORAGE_KEY='flowerpedia_price_overrides_v1';
+const DEFAULT_PRICE_SETTINGS={us_transport_volume_rate:5.25,us_transport_multiplier:1.36,us_duties_rate:0.1586,us_sale_factor:0.96,uk_transport_volume_rate:3.2,uk_transport_multiplier:1.1,uk_exchange_rate:1.26,uk_sale_factor:0.97,safety_margin_cm:2};
+let priceSettings={...DEFAULT_PRICE_SETTINGS};
+let editingPriceContext=null;
 const APP_BASE=(document.querySelector('meta[name="flowerpedia-base"]')?.content||'/').replace(/\/?$/,'/');
 const LOCAL_WEB=['127.0.0.1','localhost','::1'].includes(location.hostname);
 let selectedFilters={category:[],farm:[],color:[],season:[]};
@@ -67,6 +71,11 @@ function setModal(id,open=true){
   const el=$(id);if(!el)return;
   // El acceso por cuenta es obligatorio: no se puede cerrar el formulario sin sesión.
   if(id==='staffLoginModal'&&!open&&!currentUser)return;
+  if(id==='priceEditorModal'&&!open&&editingPriceContext){
+    closePriceBoxMenu();
+    renderPriceTable();
+    editingPriceContext=null;
+  }
   el.classList.toggle('active',open);el.setAttribute('aria-hidden',open?'false':'true');
 }
 function setAuthGate(required){
@@ -397,41 +406,54 @@ async function openDetails(product,{pushHistory=true}={}){
   renderRelatedProducts(product);
   window.scrollTo(0,0);
 }
+function equalizeRelatedProductRows(host){
+  if(!host)return;
+  const selectors=['.product-name','.product-category-row','.product-color-row'];
+  selectors.forEach(selector=>{
+    const elements=[...host.querySelectorAll(selector)];
+    elements.forEach(element=>{element.style.minHeight='';});
+    const maxHeight=elements.reduce((max,element)=>Math.max(max,element.getBoundingClientRect().height),0);
+    if(maxHeight)elements.forEach(element=>{element.style.minHeight=`${Math.ceil(maxHeight)}px`;});
+  });
+}
 function renderRelatedProducts(product){
   const host=$('relatedProductGrid'),section=$('relatedProductsSection');
   const colorKeys=new Set(product._colorNorms||[product['Color 1'],product['Color 2']].filter(Boolean).map(norm));
-  const seasonKey=product._seasonNorm||norm(product.Season);
   const categoryKey=product._categoryNorm||norm(product['Categoría']);
+  const farmKeys=new Set((product.Fincas||[]).map(norm));
+  const productTokens=new Set(norm(product.Producto).split(/[^a-z0-9]+/).filter(token=>token.length>2));
   const related=catalog
     .filter(candidate=>candidate.id!==product.id)
     .map(candidate=>{
-      const sameColor=(candidate._colorNorms||[candidate['Color 1'],candidate['Color 2']].filter(Boolean).map(norm))
-        .some(color=>colorKeys.has(color));
-      const sameSeason=(candidate._seasonNorm||norm(candidate.Season))===seasonKey&&!!seasonKey;
+      const candidateColors=candidate._colorNorms||[candidate['Color 1'],candidate['Color 2']].filter(Boolean).map(norm);
+      const sameColor=candidateColors.some(color=>colorKeys.has(color));
       const sameCategory=(candidate._categoryNorm||norm(candidate['Categoría']))===categoryKey&&!!categoryKey;
-      let score=0;
-      if(sameColor&&sameCategory)score=5;
-      else if(sameColor)score=4;
-      else if(sameSeason&&sameCategory)score=3;
-      else if(sameSeason)score=2;
-      else if(sameCategory)score=1;
-      return {product:candidate,score};
+      const sameFarm=(candidate.Fincas||[]).some(farm=>farmKeys.has(norm(farm)));
+      const candidateTokens=norm(candidate.Producto).split(/[^a-z0-9]+/).filter(token=>token.length>2);
+      const sharedNameTokens=candidateTokens.filter(token=>productTokens.has(token)).length;
+      // La similitud prioriza el tipo de flor (categoría) y el color; finca y nombre solo desempatan.
+      const score=(sameCategory?8:0)+(sameColor?7:0)+(sameFarm?1:0)+Math.min(sharedNameTokens,2);
+      return {product:candidate,score,sameCategory,sameColor};
     })
-    .filter(item=>item.score>0)
+    .filter(item=>item.sameCategory||item.sameColor)
     .sort((a,b)=>b.score-a.score||norm(a.product.Producto).localeCompare(norm(b.product.Producto),'es'))
     .slice(0,Math.max(5,Math.min(10,Number($('gridColumns')?.value)||6)))
     .map(item=>item.product);
   section.classList.toggle('hidden',related.length===0);
   host.innerHTML=related.map(cardHtml).join('');
   bindProductCards(host);
+  equalizeRelatedProductRows(host);
 }
 function renderGallery(){
   const images=currentProduct?.images||[];
-  const main=$('detailImage'),fallback=$('detailImageFallback');
+  const main=$('detailImage'),fallback=$('detailImageFallback'),imageWrap=$('detailImageWrap');
   const selected=images[galleryIndex];
-  if(selected&&safeUrl(selected.src)){main.src=selected.src;main.style.display='block';fallback.style.display='none';}
-  else{main.style.display='none';fallback.style.display='grid';}
-  main.onerror=()=>{main.style.display='none';fallback.style.display='grid';};
+  if(selected&&safeUrl(selected.src)){
+    main.src=selected.src;main.style.display='block';fallback.style.display='none';imageWrap?.classList.add('has-image');
+  }else{
+    main.style.display='none';fallback.style.display='grid';imageWrap?.classList.remove('has-image');
+  }
+  main.onerror=()=>{main.style.display='none';fallback.style.display='grid';imageWrap?.classList.remove('has-image');};
   $('galleryPrev').classList.toggle('hidden',images.length<2);
   $('galleryNext').classList.toggle('hidden',images.length<2);
   $('detailThumbnails').innerHTML=images.map((img,i)=>`<button class="thumbnail ${i===galleryIndex?'active':''}" data-gallery-index="${i}" aria-label="Ver imagen ${i+1}"><img src="${esc(img.src)}" alt=""></button>`).join('');
@@ -463,6 +485,7 @@ function priceRowFarm(row,group){
 }
 function renderPriceTable(){
   if(!currentProduct||currentRole!=='admin')return;
+  initializePriceVariants();
   const variants=(currentProduct.variants||[]).slice().sort((a,b)=>{
     const farm=norm(a.Finca).localeCompare(norm(b.Finca),'es');if(farm)return farm;
     const size=sizeSort(a.Tamaño,b.Tamaño);if(size)return size;
@@ -489,20 +512,20 @@ function renderPriceTable(){
   });
   const farmNames=[...grouped.keys()].sort((a,b)=>norm(a).localeCompare(norm(b),'es'));
   const header=isUS
-    ?'<tr><th>Finca</th><th>Empaque</th><th>Caja EC</th><th>OP</th><th>Caja Finca</th><th>Tallos</th><th>Compra</th><th>Markup</th><th>Venta</th></tr>'
-    :'<tr><th>Finca</th><th>Empaque</th><th>Caja UK</th><th>OP</th><th>Caja Finca</th><th>Tallos</th><th>Compra</th><th>Markup</th><th>Venta</th></tr>';
+    ?'<tr><th>Finca</th><th>Empaque</th><th>Caja EC</th><th>OP</th><th>Caja Finca</th><th>Tallos</th><th>Compra</th><th>Markup</th><th>Venta</th><th class="price-action-heading">Editar</th></tr>'
+    :'<tr><th>Finca</th><th>Empaque</th><th>Caja UK</th><th>OP</th><th>Caja Finca</th><th>Tallos</th><th>Compra</th><th>Markup</th><th>Venta</th><th class="price-action-heading">Editar</th></tr>';
 
-  const rowsHtml=farmNames.map(farm=>{
+  const tablesHtml=farmNames.map(farm=>{
     const farmRows=grouped.get(farm);
-    const status=(currentProduct.farmStatus||{})[farm]??farmRows[0]?._FarmArrival??'';
     const detailRows=farmRows.map(v=>{
+      const editButton=`<td class="price-edit-cell"><button type="button" class="price-edit-button" data-price-edit="${esc(v._priceId)}" data-market="${isUS?'US':'UK'}" title="Abrir calculadora de precios" aria-label="Editar precios de ${esc(v.Finca)}"><i class="fi fi-rr-calculator"></i><i class="fi fi-rr-coins"></i></button></td>`;
       if(isUS){
         return `<tr>
           <td>${priceRowFarm(v,currentProduct)}</td><td>${esc(v.Tamaño||'—')}</td>
           <td>${boxInfoHtml(v._boxECInfo,null)}</td><td>${semHtml(v.Op)}</td>
           <td>${boxInfoHtml(v._boxFincaInfo,v._Op_diferencia)}</td>
           <td>${esc(v['Total Tallos']??'—')}</td><td>${money(v.Compra,'USD')}</td>
-          <td class="markup-value">${percent(v.Markup)}</td><td><strong>${money(v.Venta,'USD')}</strong></td>
+          <td class="markup-value">${percent(v.Markup)}</td><td><strong>${money(v.Venta,'USD')}</strong></td>${editButton}
         </tr>`;
       }
       return `<tr>
@@ -510,13 +533,340 @@ function renderPriceTable(){
         <td>${boxInfoHtml(v._boxUKInfo,null)}</td><td>${semHtml(v['Op UK'])}</td>
         <td>${boxInfoHtml(v._boxFincaInfo,v._Op_UK_diferencia)}</td>
         <td>${esc(v['Total Tallos']??'—')}</td><td>${money(v['Compra UK']??v.Compra,'USD')}</td>
-        <td class="markup-value">${percent(v['Markup UK'])}</td><td><strong>${money(v['Venta UK'],'GBP')}</strong></td>
+        <td class="markup-value">${percent(v['Markup UK'])}</td><td><strong>${money(v['Venta UK'],'GBP')}</strong></td>${editButton}
       </tr>`;
     }).join('');
-    return `<tr class="farm-group-row"><td colspan="9"><span class="farm-group-title">${traffic(status)}${esc(farm)}</span><span class="farm-group-count">${farmRows.length} ${farmRows.length===1?'registro':'registros'}</span></td></tr>${detailRows}`;
+    return `<div class="farm-price-table"><table class="price-table"><thead>${header}</thead><tbody>${detailRows}</tbody></table></div>`;
   }).join('');
 
-  host.innerHTML=`<div class="price-table-wrap market-${isUS?'us':'uk'}-theme"><table class="price-table"><thead>${header}</thead><tbody>${rowsHtml}</tbody></table></div>`;
+  host.innerHTML=`<div class="price-table-wrap market-${isUS?'us':'uk'}-theme">${tablesHtml}</div>`;
+}
+
+const PRICE_EDIT_FIELDS=['Caja EC','Caja UK','Caja Finca','Total Tallos','Compra','Markup','Venta','Compra UK','Markup UK','Venta UK'];
+function priceVariantIdentity(product,variant){
+  return [product.id,variant.Finca,variant.Tamaño,variant['Caja Finca'],variant['Caja EC'],variant['Caja UK']]
+    .map(value=>String(value??'').trim()).join('::');
+}
+function initializePriceVariants(){
+  catalog.forEach(product=>(product.variants||[]).forEach(variant=>{
+    if(!variant._priceId)variant._priceId=priceVariantIdentity(product,variant);
+    if(!variant._originalPriceValues){
+      variant._originalPriceValues=Object.fromEntries(PRICE_EDIT_FIELDS.map(field=>[field,variant[field]]));
+    }
+    if(!variant._originalBoxMetadata){
+      variant._originalBoxMetadata={
+        _boxECInfo:variant._boxECInfo?{...variant._boxECInfo}:null,
+        _boxUKInfo:variant._boxUKInfo?{...variant._boxUKInfo}:null,
+        Op:variant.Op,_Op_diferencia:variant._Op_diferencia,
+        'Op UK':variant['Op UK'],_Op_UK_diferencia:variant._Op_UK_diferencia
+      };
+    }
+  }));
+}
+function readPriceOverrides(){
+  try{return JSON.parse(localStorage.getItem(PRICE_OVERRIDES_STORAGE_KEY)||'{}')||{};}
+  catch(_){return {};}
+}
+function writePriceOverrides(overrides){
+  try{localStorage.setItem(PRICE_OVERRIDES_STORAGE_KEY,JSON.stringify(overrides));return true;}
+  catch(_){return false;}
+}
+function buildPriceBoxMap(market){
+  const map=new Map();
+  const infoField=market==='US'?'_boxECInfo':'_boxUKInfo';
+  catalog.forEach(product=>(product.variants||[]).forEach(variant=>{
+    const info=variant[infoField];
+    if(info?.Nombre)map.set(norm(info.Nombre),info);
+  }));
+  return map;
+}
+function findFarmBoxInfo(farm,boxName,preferredVariant=null){
+  if(preferredVariant&&norm(preferredVariant.Finca)===norm(farm)&&norm(preferredVariant._boxFincaInfo?.Nombre||preferredVariant['Caja Finca'])===norm(boxName)&&preferredVariant._boxFincaInfo)return preferredVariant._boxFincaInfo;
+  for(const product of catalog){
+    for(const variant of product.variants||[]){
+      if(norm(variant.Finca)!==norm(farm))continue;
+      const name=variant['Caja Finca']||variant._boxFincaInfo?.Nombre;
+      if(norm(name)===norm(boxName)&&variant._boxFincaInfo)return variant._boxFincaInfo;
+    }
+  }
+  return null;
+}
+function updateVariantFarmBoxMetadata(variant){
+  const info=findFarmBoxInfo(variant.Finca,variant['Caja Finca'],variant);
+  if(info)variant._boxFincaInfo={...info};
+  else if(norm(variant._boxFincaInfo?.Nombre)!==norm(variant['Caja Finca']))variant._boxFincaInfo=null;
+}
+function updateVariantBoxMetadata(variant,market,boxMap=buildPriceBoxMap(market)){
+  updateVariantFarmBoxMetadata(variant);
+  if(market==='US'){
+    const box=boxMap.get(norm(variant['Caja EC']));
+    if(box)variant._boxECInfo=box;
+    else if(norm(variant._boxECInfo?.Nombre)!==norm(variant['Caja EC']))variant._boxECInfo=null;
+    const base=variant._boxECInfo,farm=variant._boxFincaInfo;
+    if(base&&farm&&base.Peso!==null&&base.Peso!==undefined&&farm.Peso!==null&&farm.Peso!==undefined&&Number.isFinite(Number(base.Peso))&&Number.isFinite(Number(farm.Peso))){
+      variant.Op=Number(farm.Peso)<=Number(base.Peso)?'y':'n';
+      variant._Op_diferencia=Number((Number(farm.Peso)-Number(base.Peso)).toFixed(4));
+    }else{variant.Op='NO ENCONTRADO';variant._Op_diferencia=null;}
+    return;
+  }
+  const box=boxMap.get(norm(variant['Caja UK']));
+  if(box)variant._boxUKInfo=box;
+  else if(norm(variant._boxUKInfo?.Nombre)!==norm(variant['Caja UK']))variant._boxUKInfo=null;
+  const base=variant._boxUKInfo,farm=variant._boxFincaInfo;
+  if(base&&farm&&['Largo','Ancho','Alto'].every(key=>base[key]!==null&&base[key]!==undefined&&base[key]!==''&&Number.isFinite(Number(base[key])))&&farm.Peso!==null&&farm.Peso!==undefined&&Number.isFinite(Number(farm.Peso))){
+    const capacity=Number(base.Largo)*Number(base.Ancho)*Number(base.Alto)/6000;
+    variant['Op UK']=Number(farm.Peso)<=capacity?'y':'n';
+    variant._Op_UK_diferencia=Number((Number(farm.Peso)-capacity).toFixed(4));
+  }else{variant['Op UK']='NO ENCONTRADO';variant._Op_UK_diferencia=null;}
+}
+function applyStoredPriceOverrides(){
+  initializePriceVariants();
+  const overrides=readPriceOverrides();
+  const usBoxes=buildPriceBoxMap('US'),ukBoxes=buildPriceBoxMap('UK');
+  catalog.forEach(product=>(product.variants||[]).forEach(variant=>{
+    const saved=overrides[variant._priceId];
+    if(!saved)return;
+    Object.assign(variant,saved);
+    if(Object.prototype.hasOwnProperty.call(saved,'Caja EC')||Object.prototype.hasOwnProperty.call(saved,'Caja Finca'))updateVariantBoxMetadata(variant,'US',usBoxes);
+    if(Object.prototype.hasOwnProperty.call(saved,'Caja UK')||Object.prototype.hasOwnProperty.call(saved,'Caja Finca'))updateVariantBoxMetadata(variant,'UK',ukBoxes);
+  }));
+}
+function getFarmBoxStatus(market,farmBoxInfo,variant){
+  if(!farmBoxInfo)return '';
+  if(market==='US'){
+    const base=buildPriceBoxMap('US').get(norm(variant['Caja EC']))||variant._boxECInfo;
+    if(base?.Peso!==null&&base?.Peso!==undefined&&farmBoxInfo.Peso!==null&&farmBoxInfo.Peso!==undefined&&Number.isFinite(Number(base.Peso))&&Number.isFinite(Number(farmBoxInfo.Peso)))return Number(farmBoxInfo.Peso)<=Number(base.Peso)?'y':'n';
+    return '';
+  }
+  const base=buildPriceBoxMap('UK').get(norm(variant['Caja UK']))||variant._boxUKInfo;
+  if(base&&['Largo','Ancho','Alto'].every(key=>base[key]!==null&&base[key]!==undefined&&base[key]!==''&&Number.isFinite(Number(base[key])))&&farmBoxInfo.Peso!==null&&farmBoxInfo.Peso!==undefined&&Number.isFinite(Number(farmBoxInfo.Peso))){
+    const capacity=Number(base.Largo)*Number(base.Ancho)*Number(base.Alto)/6000;
+    return Number(farmBoxInfo.Peso)<=capacity?'y':'n';
+  }
+  return '';
+}
+function getFarmBoxOptions(farm,market,variant){
+  const field=market==='US'?'Caja EC':'Caja UK';
+  const infoField=market==='US'?'_boxECInfo':'_boxUKInfo';
+  const ec=new Map(),farmBoxes=new Map();
+  const add=(target,name,info,status='')=>{
+    const clean=String(name??'').trim();if(!clean)return;
+    const key=norm(clean);
+    if(!target.has(key))target.set(key,{name:clean,info:info||null,status:String(status||'').toLowerCase()});
+  };
+  catalog.forEach(product=>(product.variants||[]).forEach(item=>{
+    if(norm(item.Finca)!==norm(farm))return;
+    add(ec,item[field],item[infoField],item[infoField]?.Aprobado);
+    add(farmBoxes,item['Caja Finca']||item._boxFincaInfo?.Nombre,item._boxFincaInfo,getFarmBoxStatus(market,item._boxFincaInfo,variant));
+  }));
+  add(ec,variant[field],variant[infoField],variant[infoField]?.Aprobado);
+  add(farmBoxes,variant['Caja Finca']||variant._boxFincaInfo?.Nombre,variant._boxFincaInfo,getFarmBoxStatus(market,variant._boxFincaInfo,variant));
+  const sortOptions=map=>[...map.values()].sort((a,b)=>a.name.localeCompare(b.name,'es'));
+  return {ec:sortOptions(ec),farm:sortOptions(farmBoxes)};
+}
+function priceBoxStatusClass(status){
+  const value=String(status??'').trim().toLowerCase();
+  return value==='y'?'y':value==='n'?'n':'off';
+}
+function priceBoxStatusLabel(status){
+  const value=String(status??'').trim().toLowerCase();
+  return value==='y'?'Aprobada':value==='n'?'No aprobada':'Sin estado';
+}
+function closePriceBoxMenu(){
+  const menu=$('priceEditorBoxMenu'),trigger=$('priceEditorBoxTrigger');
+  if(menu)menu.classList.add('hidden');
+  if(trigger)trigger.setAttribute('aria-expanded','false');
+}
+function setPriceEditorBoxSelection(type,name,closeMenu=true){
+  if(!editingPriceContext)return;
+  const group=type==='farm'?'farm':'ec';
+  const option=(editingPriceContext.boxOptions?.[group]||[]).find(item=>norm(item.name)===norm(name));
+  const status=option?.status||'';
+  editingPriceContext.boxType=group;
+  editingPriceContext.boxName=String(name??'');
+  $('priceEditorBox').value=editingPriceContext.boxName;
+  $('priceEditorBox').dataset.boxType=group;
+  $('priceEditorBoxSelected').textContent=editingPriceContext.boxName||'Selecciona una caja';
+  $('priceEditorBoxSelectedType').textContent=group==='farm'?'Caja de finca':(editingPriceContext.market==='US'?'Caja EC':'Caja UK');
+  $('priceEditorBoxSelectedIndicator').innerHTML=group==='farm'?`<i class="traffic ${priceBoxStatusClass(status)}" title="${priceBoxStatusLabel(status)}"></i>`:'<span class="price-box-empty-indicator"></span>';
+  document.querySelectorAll('.price-box-option').forEach(button=>{
+    const selected=button.dataset.boxType===group&&norm(button.dataset.boxName)===norm(name);
+    button.classList.toggle('active',selected);
+    button.setAttribute('aria-selected',selected?'true':'false');
+  });
+  if(closeMenu)closePriceBoxMenu();
+}
+function renderPriceBoxPicker(options,selectedType,selectedName){
+  const market=editingPriceContext.market;
+  const ecLabel=market==='US'?'Cajas EC':'Cajas UK';
+  const groups=[
+    {type:'ec',title:ecLabel,items:options.ec},
+    {type:'farm',title:`Cajas de finca · ${editingPriceContext.variant.Finca||'Sin finca'}`,items:options.farm}
+  ];
+  $('priceEditorBoxMenu').innerHTML=groups.filter(group=>group.items.length).map(group=>
+    `<div class="price-box-group"><div class="price-box-group-title">${esc(group.title)}</div>${group.items.map(item=>{
+      const status=priceBoxStatusClass(item.status);
+      const indicator=group.type==='farm'?`<i class="traffic ${status}" title="${priceBoxStatusLabel(item.status)}"></i>`:'<span class="price-box-empty-indicator"></span>';
+      return `<button type="button" class="price-box-option" role="option" aria-selected="false" data-box-type="${group.type}" data-box-name="${esc(item.name)}"><span class="price-box-option-indicator">${indicator}</span><span class="price-box-option-name">${esc(item.name)}</span><small>${group.type==='farm'?'Caja de finca':(market==='US'?'Caja EC':'Caja UK')}</small></button>`;
+    }).join('')}</div>`
+  ).join('')||'<p class="price-box-empty">No hay cajas disponibles para esta finca.</p>';
+  setPriceEditorBoxSelection(selectedType,selectedName,false);
+}
+function roundUpPrice2(value){return Math.ceil((Number(value)-1e-10)*100)/100;}
+function calculatePriceEditorCost(market,boxType,boxName,stems,purchase,variant){
+  const boxes=buildPriceBoxMap(market);
+  const fallback=market==='US'?variant._boxECInfo:variant._boxUKInfo;
+  const box=boxType==='farm'
+    ?findFarmBoxInfo(variant.Finca,boxName,variant)
+    :(boxes.get(norm(boxName))||(norm(fallback?.Nombre)===norm(boxName)?fallback:null));
+  if(!box||!['Largo','Ancho','Alto'].every(key=>box[key]!==null&&box[key]!==undefined&&box[key]!==''&&Number.isFinite(Number(box[key]))))return {error:'No hay dimensiones disponibles para la caja seleccionada.'};
+  if(!Number.isFinite(stems)||stems<=0)return {error:'Introduce una cantidad de tallos mayor que cero.'};
+  if(!Number.isFinite(purchase)||purchase<0)return {error:'Introduce un coste de compra válido.'};
+  let length=Number(box.Largo),width=Number(box.Ancho),height=Number(box.Alto);
+  const standardUS=['EB','QB','HB','SB','EB2','QB2'];
+  const standardUK=standardUS.map(code=>`${code} UK`);
+  const standard=boxType!=='farm'&&(market==='US'?standardUS:standardUK).includes(String(boxName).trim().toUpperCase());
+  if(!standard){
+    const margin=box.U2!==null&&box.U2!==undefined&&box.U2!==''?Number(box.U2):Number(priceSettings.safety_margin_cm??2);
+    length+=Number.isFinite(margin)?margin:2;
+    width+=Number.isFinite(margin)?margin:2;
+    height+=Number.isFinite(margin)?margin:2;
+  }
+  const volume=length*width*height/6000;
+  if(market==='US'){
+    const transportTotal=roundUpPrice2(volume*Number(priceSettings.us_transport_volume_rate??5.25)*Number(priceSettings.us_transport_multiplier??1.36));
+    const transport=roundUpPrice2(transportTotal/stems);
+    const duties=roundUpPrice2(purchase*Number(priceSettings.us_duties_rate??0.1586));
+    return {totalCost:purchase+duties+transport,box};
+  }
+  const transportTotal=roundUpPrice2(volume*Number(priceSettings.uk_transport_volume_rate??3.2)*Number(priceSettings.uk_transport_multiplier??1.1));
+  const transport=roundUpPrice2(transportTotal/stems);
+  return {totalCost:roundUpPrice2(purchase/Number(priceSettings.uk_exchange_rate??1.26)+transport),box};
+}
+function priceEditorFields(market){
+  return market==='US'
+    ?{box:'Caja EC',boxLabel:'Caja EC + Caja Finca',purchase:'Compra',markup:'Markup',sale:'Venta',factor:Number(priceSettings.us_sale_factor??0.96),currency:'USD',purchaseCurrency:'USD'}
+    :{box:'Caja UK',boxLabel:'Caja UK + Caja Finca',purchase:'Compra UK',markup:'Markup UK',sale:'Venta UK',factor:Number(priceSettings.uk_sale_factor??0.97),currency:'GBP',purchaseCurrency:'USD'};
+}
+function openPriceEditor(priceId,market){
+  if(currentRole!=='admin'||!currentProduct)return;
+  const variant=(currentProduct.variants||[]).find(item=>item._priceId===priceId);
+  if(!variant)return;
+  const fields=priceEditorFields(market);
+  const boxOptions=getFarmBoxOptions(variant.Finca,market,variant);
+  const savedSelection=variant._priceBoxSelection;
+  const savedType=savedSelection?.type==='farm'?'farm':'ec';
+  const savedName=savedSelection?.name;
+  const savedExists=(boxOptions[savedType]||[]).some(item=>norm(item.name)===norm(savedName));
+  const selectedType=savedExists?savedType:(boxOptions.ec.some(item=>norm(item.name)===norm(variant[fields.box]))?'ec':'farm');
+  const selectedName=selectedType==='ec'?(variant[fields.box]||boxOptions.ec[0]?.name):(variant['Caja Finca']||boxOptions.farm[0]?.name);
+  editingPriceContext={product:currentProduct,variant,market,fields,boxOptions,boxType:selectedType,boxName:selectedName,markupStatus:null,markupTarget:Number(variant[fields.markup])};
+  $('priceEditorTitle').textContent='Simulador de precios';
+  $('priceEditorSubtitle').textContent=`${currentProduct.Producto||'Producto'} · ${variant.Finca||'Sin finca'} · ${variant.Tamaño||'Sin empaque'}`;
+  $('priceEditorBoxLabel').textContent=fields.boxLabel;
+  $('priceEditorPurchaseCurrency').textContent=fields.purchaseCurrency;
+  $('priceEditorSaleCurrency').textContent=fields.currency;
+  renderPriceBoxPicker(boxOptions,selectedType,selectedName);
+  $('priceEditorStems').value=variant['Total Tallos']??'';
+  $('priceEditorPurchase').value=variant[fields.purchase]??variant.Compra??'';
+  $('priceEditorMarkup').value=Number.isFinite(editingPriceContext.markupTarget)?(editingPriceContext.markupTarget*100).toFixed(2):'';
+  $('priceEditorSale').value=variant[fields.sale]??'';
+  $('priceEditorError').classList.add('hidden');
+  $('priceEditorError').textContent='';
+  setModal('priceEditorModal',true);
+  renderPriceEditorPreview('init');
+}
+function renderPriceEditorPreview(source){
+  const context=editingPriceContext;
+  if(!context)return false;
+  const {market,variant,fields}=context;
+  const boxName=$('priceEditorBox').value;
+  const boxType=$('priceEditorBox').dataset.boxType||context.boxType||'ec';
+  const stemsText=$('priceEditorStems').value.trim();
+  const purchaseText=$('priceEditorPurchase').value.trim();
+  const stems=Number(stemsText);
+  const purchase=Number(purchaseText);
+  const costResult=stemsText===''?{error:'Introduce una cantidad de tallos mayor que cero.'}:purchaseText===''?{error:'Introduce un coste de compra válido.'}:calculatePriceEditorCost(market,boxType,boxName,stems,purchase,variant);
+  const error=$('priceEditorError');
+  const showError=message=>{error.textContent=message;error.classList.remove('hidden');return false;};
+  error.classList.add('hidden');error.textContent='';
+  if(costResult.error)return showError(costResult.error);
+  const totalCost=costResult.totalCost;
+  let sale=Number($('priceEditorSale').value);
+  let markup=context.markupTarget;
+  if(source==='sale'){
+    if(!Number.isFinite(sale)||sale<=0)return showError('El precio de venta debe ser mayor que cero.');
+    markup=1-totalCost/(sale*fields.factor);
+    context.markupStatus=markup<0?'BAJO':markup>1?'ALTO':null;
+    context.markupTarget=markup;
+    $('priceEditorMarkup').value=context.markupStatus?'':(markup*100).toFixed(2);
+  }else if(source==='markup'){
+    const markupText=$('priceEditorMarkup').value.trim();
+    const typed=markupText===''?NaN:Number(markupText);
+    if(!Number.isFinite(typed)||typed<0||typed>=100)return showError('El markup debe estar entre 0% y menos de 100%.');
+    context.markupStatus=null;markup=typed/100;context.markupTarget=markup;
+    sale=roundUpPrice2(totalCost/(fields.factor*(1-markup)));
+    $('priceEditorSale').value=sale.toFixed(2);
+  }else if(source==='cost'){
+    if(context.markupStatus){
+      if(!Number.isFinite(sale)||sale<=0)return showError('El precio de venta debe ser mayor que cero.');
+      markup=1-totalCost/(sale*fields.factor);
+      context.markupStatus=markup<0?'BAJO':markup>1?'ALTO':null;
+      context.markupTarget=markup;
+      $('priceEditorMarkup').value=context.markupStatus?'':(markup*100).toFixed(2);
+    }else{
+      markup=context.markupTarget;
+      if(!Number.isFinite(markup)||markup<0||markup>=1){
+        if(!Number.isFinite(sale)||sale<=0)return showError('Introduce un markup o un precio de venta válido.');
+        markup=1-totalCost/(sale*fields.factor);
+        context.markupStatus=markup<0?'BAJO':markup>1?'ALTO':null;
+        context.markupTarget=markup;
+        $('priceEditorMarkup').value=context.markupStatus?'':(markup*100).toFixed(2);
+      }else{
+        context.markupStatus=null;
+        sale=roundUpPrice2(totalCost/(fields.factor*(1-markup)));
+        $('priceEditorSale').value=sale.toFixed(2);
+      }
+    }
+  }else{
+    if(!Number.isFinite(sale)||sale<=0)return showError('El precio de venta debe ser mayor que cero.');
+    markup=1-totalCost/(sale*fields.factor);
+    context.markupStatus=markup<0?'BAJO':markup>1?'ALTO':null;
+    context.markupTarget=markup;
+    $('priceEditorMarkup').value=context.markupStatus?'':(markup*100).toFixed(2);
+  }
+  sale=Number($('priceEditorSale').value);
+  if(!Number.isFinite(sale)||sale<=0)return showError('El precio de venta debe ser mayor que cero.');
+  return true;
+}
+function persistPriceEditorChanges(){
+  if(currentRole!=='admin'||!editingPriceContext)return false;
+  const context=editingPriceContext;
+  const {variant,market,fields}=context;
+  const boxType=$('priceEditorBox').dataset.boxType||context.boxType||'ec';
+  const boxName=$('priceEditorBox').value;
+  const changes={
+    'Total Tallos':Number($('priceEditorStems').value),
+    [fields.purchase]:Number($('priceEditorPurchase').value),
+    [fields.markup]:context.markupStatus||context.markupTarget,
+    [fields.sale]:Number($('priceEditorSale').value)
+  };
+  if(boxType==='farm')changes['Caja Finca']=boxName;
+  else changes[fields.box]=boxName;
+  changes._priceBoxSelection={type:boxType,name:boxName};
+  const overrides=readPriceOverrides();
+  overrides[variant._priceId]={...(overrides[variant._priceId]||{}),...changes};
+  if(!writePriceOverrides(overrides)){
+    $('priceEditorError').textContent='El navegador no permitió guardar los cambios. Revisa el espacio disponible o la configuración de privacidad.';
+    $('priceEditorError').classList.remove('hidden');
+    return false;
+  }
+  Object.assign(variant,changes);
+  updateVariantBoxMetadata(variant,market);
+  return true;
+}
+function handlePriceEditorInput(source){
+  if(renderPriceEditorPreview(source))persistPriceEditorChanges();
 }
 function renderArrivals(){
   const sorted=farms.filter(f=>['y','n'].includes(String(f.Llegada||'').toLowerCase())).slice().sort((a,b)=>String(a.Nombre||'').localeCompare(String(b.Nombre||''),'es'));
@@ -541,8 +891,10 @@ async function refreshCatalogForRole(){
   const response=await fetch('/api/catalog',{cache:'no-store',credentials:'same-origin'});
   if(!response.ok)throw new Error('No se pudo actualizar el catálogo autenticado.');
   const data=await response.json();
+  priceSettings={...DEFAULT_PRICE_SETTINGS,...(data.settings||{})};
   catalog=prepareCatalogProducts(data.products||[]);
   farms=data.farms||farms;
+  if(currentRole==='admin'){initializePriceVariants();applyStoredPriceOverrides();}
   renderAllFilters();
   applyFilters();
 }
@@ -551,8 +903,10 @@ async function loadStaticCatalogForRole(role){
   const response=await fetch(`${APP_BASE}${filename}`,{cache:'no-store'});
   if(!response.ok)throw new Error(`No se pudo cargar ${filename}.`);
   const data=await response.json();
+  priceSettings={...DEFAULT_PRICE_SETTINGS,...(role==='admin'?(data.settings||{}):{})};
   catalog=prepareCatalogProducts(data.products||[]);
   farms=data.farms||farms;
+  if(role==='admin'){initializePriceVariants();applyStoredPriceOverrides();}
   localMode=true;
   $('footerStatus').textContent='Catálogo Flowerpedia';
   renderAllFilters();
@@ -611,7 +965,7 @@ async function loadCatalog(){
   try{
     const response=await fetch('/api/catalog',{cache:'no-store',credentials:'same-origin'});
     if(!response.ok)throw new Error('No se pudo consultar el catálogo del servidor');
-    const data=await response.json();catalog=prepareCatalogProducts(data.products||[]);farms=data.farms||[];localMode=false;
+    const data=await response.json();priceSettings={...DEFAULT_PRICE_SETTINGS,...(data.settings||{})};catalog=prepareCatalogProducts(data.products||[]);farms=data.farms||[];localMode=false;
     $('footerStatus').textContent='Catálogo Flowerpedia';
   }catch(error){catalogError=error;}
   const sessionResult=await sessionPromise;
@@ -622,6 +976,7 @@ async function loadCatalog(){
     $('staffLoginError').classList.remove('hidden');setAuthGate(true);
   }else{
     const state=sessionResult.state;currentUser=state.user;currentProfile=state.profile;currentRole=state.profile?.role||'guest';
+    if(currentRole==='admin'){initializePriceVariants();applyStoredPriceOverrides();}
     setAuthGate(!currentUser);
   }
   authReady=true;renderUserArea();renderAllFilters();applyFilters();
@@ -665,6 +1020,8 @@ document.addEventListener('DOMContentLoaded',()=>{
     if(rem){mixSelected=mixSelected.filter(x=>x.id!==rem.dataset.removeMix);renderMix();}
     const thumb=e.target.closest('[data-gallery-index]');
     if(thumb){galleryIndex=Number(thumb.dataset.galleryIndex)||0;renderGallery();}
+    const priceEdit=e.target.closest('[data-price-edit]');
+    if(priceEdit){openPriceEditor(priceEdit.dataset.priceEdit,priceEdit.dataset.market||'US');}
   });
   $('searchInput').addEventListener('input',()=>{
     if(productPageOpen){history.pushState({flowerpediaCatalog:true},'',APP_BASE);showCatalogPage(false);}
@@ -700,7 +1057,7 @@ document.addEventListener('DOMContentLoaded',()=>{
   $('columnsDecrease').addEventListener('click',()=>changeGridColumns(-1));
   $('columnsIncrease').addEventListener('click',()=>changeGridColumns(1));
   gridColumns.addEventListener('change',()=>{applyGridColumns();if(currentProduct)renderRelatedProducts(currentProduct);saveCatalogView();});
-  window.addEventListener('resize',applyGridColumns);
+  window.addEventListener('resize',()=>{applyGridColumns();if(currentProduct)renderRelatedProducts(currentProduct);});
   $('galleryPrev').addEventListener('click',()=>{if(!currentProduct)return;galleryIndex=(galleryIndex-1+(currentProduct.images||[]).length)%(currentProduct.images||[]).length;renderGallery();});
   $('galleryNext').addEventListener('click',()=>{if(!currentProduct)return;galleryIndex=(galleryIndex+1)%(currentProduct.images||[]).length;renderGallery();});
   $('mixBoxButton').addEventListener('click',()=>{mixSelected=[];$('mixSearchInput').value='';renderMix();setModal('mixBoxModal');$('mixSearchInput').focus();});
@@ -710,6 +1067,24 @@ document.addEventListener('DOMContentLoaded',()=>{
   $('profileButton').addEventListener('click',()=> $('profileMenu').classList.toggle('hidden'));
   $('backToCatalog').addEventListener('click',e=>{e.preventDefault();closeProductPage();});
   $('copyProductLinkButton').addEventListener('click',copyProductLink);
+  $('priceEditorBoxTrigger').addEventListener('click',()=>{
+    const menu=$('priceEditorBoxMenu'),open=menu.classList.contains('hidden');
+    menu.classList.toggle('hidden',!open);
+    $('priceEditorBoxTrigger').setAttribute('aria-expanded',open?'true':'false');
+  });
+  $('priceEditorBoxMenu').addEventListener('click',event=>{
+    const option=event.target.closest('[data-box-type][data-box-name]');
+    if(!option||!editingPriceContext)return;
+    setPriceEditorBoxSelection(option.dataset.boxType,option.dataset.boxName);
+    handlePriceEditorInput('cost');
+  });
+  document.addEventListener('click',event=>{
+    if(!event.target.closest('#priceEditorBoxPicker'))closePriceBoxMenu();
+  });
+  $('priceEditorStems').addEventListener('input',()=>handlePriceEditorInput('cost'));
+  $('priceEditorPurchase').addEventListener('input',()=>handlePriceEditorInput('cost'));
+  $('priceEditorMarkup').addEventListener('input',()=>handlePriceEditorInput('markup'));
+  $('priceEditorSale').addEventListener('input',()=>handlePriceEditorInput('sale'));
   window.addEventListener('popstate',handleLocationChange);
   document.addEventListener('click',e=>{if(!e.target.closest('.profile-area'))$('profileMenu').classList.add('hidden');});
   $('staffLoginButton').addEventListener('click',()=>openAuthModal());

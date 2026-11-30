@@ -16,7 +16,7 @@
   <link rel="icon" type="image/svg+xml" href="assets/favicon.svg">
   <link rel="preconnect" href="https://cdn-uicons.flaticon.com">
   <link rel="stylesheet" href="https://cdn-uicons.flaticon.com/uicons-regular-rounded/css/uicons-regular-rounded.css">
-  <link rel="stylesheet" href="assets/css/site.css?v=0.3.7">
+  <link rel="stylesheet" href="assets/css/site.css?v=0.3.10">
 </head>
 <body class="auth-required">
   <header class="site-header">
@@ -102,7 +102,7 @@
 
       <div class="product-page-layout">
         <section class="detail-gallery">
-          <div class="main-image-wrap">
+          <div class="main-image-wrap" id="detailImageWrap">
             <div class="image-fallback large" id="detailImageFallback">✿</div>
             <img id="detailImage" alt="">
             <button class="gallery-arrow prev hidden" id="galleryPrev" aria-label="Imagen anterior"><i class="fi fi-rr-angle-small-left"></i></button>
@@ -208,6 +208,37 @@
     </div>
   </div>
 
+  <!-- Herramienta de comprobación de precios para administradores -->
+  <div class="modal" id="priceEditorModal" aria-hidden="true">
+    <div class="modal-card price-editor-modal">
+      <button class="modal-close" type="button" data-close="priceEditorModal" aria-label="Cerrar"><i class="fi fi-rr-cross-small"></i></button>
+      <p class="eyebrow">HERRAMIENTA DE COMPROBACIÓN</p>
+      <h2 id="priceEditorTitle">Simulador de precios</h2>
+      <p class="muted price-editor-subtitle" id="priceEditorSubtitle"></p>
+
+      <div class="price-editor-grid">
+        <div class="price-editor-field">
+          <span id="priceEditorBoxLabel">Caja EC + Caja Finca</span>
+          <div class="price-box-picker" id="priceEditorBoxPicker">
+            <button type="button" class="price-box-trigger" id="priceEditorBoxTrigger" aria-haspopup="listbox" aria-expanded="false">
+              <span class="price-box-selected-indicator" id="priceEditorBoxSelectedIndicator"></span>
+              <span class="price-box-selected-name" id="priceEditorBoxSelected">Selecciona una caja</span>
+              <small class="price-box-selected-type" id="priceEditorBoxSelectedType"></small>
+              <i class="fi fi-rr-angle-small-down" aria-hidden="true"></i>
+            </button>
+            <div class="price-box-menu hidden" id="priceEditorBoxMenu" role="listbox" aria-label="Cajas disponibles"></div>
+            <input type="hidden" id="priceEditorBox">
+          </div>
+        </div>
+        <label class="price-editor-field" for="priceEditorStems">Tallos<input id="priceEditorStems" type="number" min="1" step="1" inputmode="numeric"></label>
+        <label class="price-editor-field" for="priceEditorPurchase">Compra <small id="priceEditorPurchaseCurrency">USD</small><input id="priceEditorPurchase" type="number" min="0" step="0.01" inputmode="decimal"></label>
+        <label class="price-editor-field" for="priceEditorMarkup">Markup (%)<input id="priceEditorMarkup" type="number" min="0" max="99.99" step="0.01" inputmode="decimal"></label>
+        <label class="price-editor-field" for="priceEditorSale">Venta <small id="priceEditorSaleCurrency">USD</small><input id="priceEditorSale" type="number" min="0" step="0.01" inputmode="decimal"></label>
+      </div>
+      <p class="price-editor-error hidden" id="priceEditorError" role="alert"></p>
+    </div>
+  </div>
+
   <!-- Acceso obligatorio mediante Flowerpedia Auth (Python + SQLite) -->
   <div class="modal active" id="staffLoginModal" aria-hidden="false">
     <div class="modal-card login-modal auth-modal auth-required-card">
@@ -223,7 +254,8 @@
       <p class="tiny muted auth-note">Si no tienes una cuenta, solicita al administrador que la cree para ti.</p>
     </div>
   </div>
-<script src="assets/js/auth-client.js?v=0.3.7"></script>\n<script src="assets/js/static-auth.js?v=0.3.8"></script>
-<script src="assets/js/site.js?v=0.3.8"></script>
+<script src="assets/js/auth-client.js?v=0.3.9"></script>
+<script src="assets/js/static-auth.js?v=0.3.9"></script>
+<script src="assets/js/site.js?v=0.3.10"></script>
 </body>
 </html>
