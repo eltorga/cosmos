@@ -7,7 +7,13 @@
   <script>
     (function(){
       var localHost = ["127.0.0.1", "localhost", "::1"].includes(location.hostname);
-      var basePath = localHost ? "/" : "/flowerpedia/beta/";
+      var pathname = location.pathname || "/";
+      var marker = "/flowerpedia/beta";
+      var markerIndex = pathname.indexOf(marker);
+      // Supports both a custom domain (/flowerpedia/beta/) and GitHub Pages
+      // project URLs (/cosmos/flowerpedia/beta/) without hardcoding the repo prefix.
+      var basePath = localHost ? "/" :
+        (markerIndex >= 0 ? pathname.slice(0, markerIndex) + marker + "/" : "/");
       document.write('<base href="' + basePath + '">');
       document.write('<meta name="flowerpedia-base" content="' + basePath + '">');
     })();
@@ -16,7 +22,7 @@
   <link rel="icon" type="image/svg+xml" href="assets/favicon.svg">
   <link rel="preconnect" href="https://cdn-uicons.flaticon.com">
   <link rel="stylesheet" href="https://cdn-uicons.flaticon.com/uicons-regular-rounded/css/uicons-regular-rounded.css">
-  <link rel="stylesheet" href="assets/css/site.css?v=0.3.10">
+  <link rel="stylesheet" href="assets/css/site.css?v=0.3.11">
 </head>
 <body class="auth-required">
   <header class="site-header">
@@ -254,8 +260,8 @@
       <p class="tiny muted auth-note">Si no tienes una cuenta, solicita al administrador que la cree para ti.</p>
     </div>
   </div>
-<script src="assets/js/auth-client.js?v=0.3.9"></script>
-<script src="assets/js/static-auth.js?v=0.3.9"></script>
-<script src="assets/js/site.js?v=0.3.10"></script>
+<script src="assets/js/auth-client.js?v=0.3.10"></script>
+<script src="assets/js/static-auth.js?v=0.3.10"></script>
+<script src="assets/js/site.js?v=0.3.11"></script>
 </body>
 </html>

@@ -7,3 +7,4 @@
 *.pyc
 .env
 .secret_key
+/private/data_template/

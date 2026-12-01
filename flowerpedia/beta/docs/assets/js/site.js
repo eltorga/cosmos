@@ -900,7 +900,7 @@ async function refreshCatalogForRole(){
 }
 async function loadStaticCatalogForRole(role){
   const filename=role==='admin'?'catalog-commercial.json':'catalog-public.json';
-  const response=await fetch(`${APP_BASE}${filename}`,{cache:'no-store'});
+  const response=await fetch(`${APP_BASE}${filename}?v=${Date.now()}`,{cache:'no-store'});
   if(!response.ok)throw new Error(`No se pudo cargar ${filename}.`);
   const data=await response.json();
   priceSettings={...DEFAULT_PRICE_SETTINGS,...(role==='admin'?(data.settings||{}):{})};

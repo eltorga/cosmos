@@ -6,7 +6,7 @@
   <title>Flowerpedia · Administración</title>
   <link rel="preconnect" href="https://cdn-uicons.flaticon.com">
   <link rel="stylesheet" href="https://cdn-uicons.flaticon.com/uicons-regular-rounded/css/uicons-regular-rounded.css">
-  <link rel="stylesheet" href="{{ url_for('admin_static', filename='admin.css') }}?v=0.3.7">
+  <link rel="stylesheet" href="{{ url_for('admin_static', filename='admin.css') }}?v=0.3.9">
 </head>
 <body class="admin-body">
   <header class="admin-header">
@@ -19,7 +19,7 @@
   <main class="admin-shell">
     <div class="admin-heading">
       <div><p class="eyebrow">CENTRO DE CONTROL</p><h1>Administración</h1><p class="muted">Catálogo, imágenes, cajas, usuarios y gestión Excel.</p></div>
-      <span class="version-pill">v0.3.7</span>
+      <span class="version-pill">v0.3.9</span>
     </div>
     <div id="adminNotice" class="alert hidden"></div>
     <nav class="admin-tabs">
@@ -197,9 +197,10 @@
           <button class="btn subtle" type="submit"><i class="fi fi-rr-images"></i> Importar ZIP de imágenes</button>
         </form>
         <div class="field-divider"></div>
-        <div class="card-heading"><div><p class="eyebrow">WEB PÚBLICA</p><h3>index.html · Catálogo Flowerpedia</h3></div><span class="status-tag success"><i class="fi fi-rr-refresh"></i> Actualización automática</span></div>
-        <p class="muted">Cada vez que guardas un producto, una imagen, una caja o importas un Excel, Flowerpedia actualiza el catálogo de la raíz: <code>index.html</code>, <code>catalog-public.json</code> y las imágenes públicas. No tienes que preparar ni exportar el catálogo manualmente.</p>
-        <div class="alert warning">El panel y los datos de trabajo permanecen en tu ordenador. GitHub Desktop solo publica el catálogo y los archivos públicos cuando tú haces Commit + Push. No subas <code>private/data/</code> ni los archivos BAT.</div>
+        <div class="card-heading"><div><p class="eyebrow">WEB PÚBLICA</p><h3>index.html · Catálogo Flowerpedia</h3></div><span class="status-tag success"><i class="fi fi-rr-refresh"></i> Sincronización automática</span></div>
+        <p class="muted">Al guardar productos, composiciones, imágenes, cajas, parámetros o importar un Excel, Flowerpedia genera los catálogos JSON y sincroniza automáticamente <code>index.html</code>, <code>404.html</code>, las imágenes y los archivos públicos tanto en la raíz como en <code>docs/</code>. Así funciona aunque GitHub Pages publique desde cualquiera de esas dos carpetas.</p>
+        <div class="alert warning">Para ver los cambios en Internet, abre GitHub Desktop y haz Commit + Push de los archivos públicos modificados. No subas <code>private/data/</code>, <code>private/.venv/</code> ni los archivos BAT.</div>
+        <div class="alert warning">Importante: <code>catalog-commercial.json</code> contiene precios de compra y venta. GitHub Pages lo sirve públicamente; el inicio de sesión del navegador no protege ese archivo. No publiques ese archivo si los precios son confidenciales.</div>
       </div>
       <div class="admin-card">
         <p class="eyebrow">FÓRMULAS</p><h2>Parámetros de cálculo</h2>
@@ -217,5 +218,5 @@
       </div>
     </section>
   </main>
-  <script src="{{ url_for('admin_static', filename='admin.js') }}?v=0.3.7"></script>
+  <script src="{{ url_for('admin_static', filename='admin.js') }}?v=0.3.9"></script>
 </body></html>

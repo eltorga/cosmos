@@ -43,6 +43,7 @@ BACKUP_DIR = DATA_DIR / "backups"
 UPLOAD_DIR = Path(os.environ.get("FLOWERPEDIA_UPLOAD_DIR", str(DATA_DIR / "uploads"))).expanduser()
 DB_PATH = Path(os.environ.get("FLOWERPEDIA_DB_PATH", str(DATA_DIR / "flowerpedia.sqlite3"))).expanduser()
 WORKBOOK_PATH = Path(os.environ.get("FLOWERPEDIA_WORKBOOK_PATH", str(DATA_DIR / "current_week.xlsx"))).expanduser()
+TEMPLATE_WORKBOOK_PATH = BASE_DIR / "data_template" / "current_week.xlsx"
 MAX_UPLOAD_BYTES = 250 * 1024 * 1024
 MEDIA_UPLOAD_LOCK = threading.RLock()
 ALLOWED_IMAGE_EXTENSIONS = {"jpg", "jpeg", "png", "webp", "gif"}
@@ -923,8 +924,53 @@ def public_group(group, include_admin_composition=False):
     return item
 
 
+def copy_file_if_changed(source, destination):
+    """Copy a deployment file only when it is new or its source has changed."""
+    if not source.is_file():
+        return False
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        source_stat = source.stat()
+        destination_stat = destination.stat()
+        if (
+            source_stat.st_size == destination_stat.st_size
+            and source_stat.st_mtime_ns == destination_stat.st_mtime_ns
+        ):
+            return False
+    except FileNotFoundError:
+        pass
+    shutil.copy2(source, destination)
+    return True
+
+
+def sync_directory_incremental(source_dir, destination_dir):
+    """Mirror files without recopying unchanged images and static assets."""
+    if not source_dir.exists():
+        return 0
+    copied = 0
+    for source in source_dir.rglob("*"):
+        if not source.is_file():
+            continue
+        relative = source.relative_to(source_dir)
+        if copy_file_if_changed(source, destination_dir / relative):
+            copied += 1
+    return copied
+
+
+def sync_docs_deployment():
+    """Keep the optional GitHub Pages /docs publishing directory in sync."""
+    DOCS_DIR.mkdir(parents=True, exist_ok=True)
+    for filename in (
+        "index.html", "404.html", ".nojekyll",
+        "catalog-public.json", "catalog-commercial.json",
+    ):
+        copy_file_if_changed(PROJECT_DIR / filename, DOCS_DIR / filename)
+    copied_assets = sync_directory_incremental(PROJECT_DIR / "assets", DOCS_DIR / "assets")
+    return copied_assets
+
+
 def publish_public_site(sync_uploads=True):
-    """Export a public-safe static snapshot for GitHub Pages after local admin edits."""
+    """Export static catalog snapshots and mirror every GitHub Pages deployment root."""
     try:
         groups = group_catalog(local_images=True)
         public_products = []
@@ -935,11 +981,12 @@ def publish_public_site(sync_uploads=True):
                 image["src"] = f"assets/uploads/{rel}" if rel else ""
             public_products.append(item)
 
+        stats = {"rows": len(get_rows()), "products": len(groups), "farms": len(get_farms())}
         public_payload = {
             "ok": True,
             "products": public_products,
             "farms": get_farms(),
-            "stats": {"rows": len(get_rows()), "products": len(groups), "farms": len(get_farms())},
+            "stats": stats,
             "generatedAt": now_iso(),
         }
         target = PROJECT_DIR / "catalog-public.json"
@@ -948,7 +995,7 @@ def publish_public_site(sync_uploads=True):
         temp.replace(target)
 
         # The commercial snapshot is used by the static role-gated catalogue.
-        # WARNING: GitHub Pages serves this file publicly; the browser login is not server-side security.
+        # WARNING: GitHub Pages serves this file publicly; browser login is not server-side security.
         commercial_products = []
         for group in groups:
             item = dict(group)
@@ -961,7 +1008,7 @@ def publish_public_site(sync_uploads=True):
             "products": commercial_products,
             "farms": get_farms(),
             "settings": get_settings(),
-            "stats": {"rows": len(get_rows()), "products": len(groups), "farms": len(get_farms())},
+            "stats": stats,
             "generatedAt": now_iso(),
         }
         commercial_target = PROJECT_DIR / "catalog-commercial.json"
@@ -972,8 +1019,20 @@ def publish_public_site(sync_uploads=True):
         public_uploads = PROJECT_DIR / "assets" / "uploads"
         public_uploads.mkdir(parents=True, exist_ok=True)
         if sync_uploads and UPLOAD_DIR.exists():
-            shutil.copytree(UPLOAD_DIR, public_uploads, dirs_exist_ok=True)
-        return {"ok": True, "message": "Catálogo público y catálogo comercial actualizado. Los precios se publican en catalog-commercial.json y no están protegidos de forma segura en GitHub Pages."}
+            sync_directory_incremental(UPLOAD_DIR, public_uploads)
+
+        # Important: GitHub Pages may publish either the project folder or its docs/ folder.
+        # Previously only the project root received the JSON snapshots and uploaded images.
+        sync_docs_deployment()
+        return {
+            "ok": True,
+            "message": (
+                "Catálogo actualizado en la raíz y en docs/: index.html, 404.html, "
+                "catalog-public.json, catalog-commercial.json y assets. "
+                "Recuerda hacer Commit + Push de los archivos públicos para publicarlos en GitHub Pages. "
+                "Los precios de catalog-commercial.json siguen siendo accesibles públicamente."
+            ),
+        }
     except Exception as exc:
         print(f"[Flowerpedia] No se pudo exportar el catálogo público: {exc}")
         return {"ok": False, "message": f"No se pudo actualizar el catálogo público: {exc}"}
@@ -1324,6 +1383,27 @@ def initialize_app(start_watcher=None):
     ensure_initial_admin()
     if os.environ.get("FLOWERPEDIA_REQUIRE_INITIAL_ADMIN") == "1" and not has_users():
         raise RuntimeError("No se creó el administrador inicial. Configura INITIAL_ADMIN_USERNAME y una INITIAL_ADMIN_PASSWORD de al menos 4 caracteres en Render.")
+
+    # Recuperación segura: si falta el Excel activo, se copia una plantilla
+    # incluida en el paquete. Si SQLite ya tiene productos, se reconstruye el
+    # Excel desde SQLite para no reemplazar datos recientes por una plantilla antigua.
+    if not WORKBOOK_PATH.exists() and TEMPLATE_WORKBOOK_PATH.exists():
+        shutil.copy2(TEMPLATE_WORKBOOK_PATH, WORKBOOK_PATH)
+        with db_conn() as conn:
+            existing_products = conn.execute("SELECT COUNT(*) AS n FROM products").fetchone()["n"]
+        if existing_products:
+            try:
+                sync_db_to_excel()
+                print("[Flowerpedia] current_week.xlsx reconstruido desde la base de datos SQLite.")
+            except Exception as exc:
+                print(f"[Flowerpedia] No se pudo reconstruir el Excel desde SQLite: {exc}")
+                print("[Flowerpedia] Se conserva la base de datos; podrás importar un Excel desde el panel.")
+                WORKBOOK_PATH.unlink(missing_ok=True)
+        else:
+            data = load_workbook_data(WORKBOOK_PATH)
+            import_data_into_db(data)
+            print("[Flowerpedia] Catálogo inicial recuperado desde la plantilla Excel incluida.")
+
     if WORKBOOK_PATH.exists():
         with db_conn() as conn:
             count = conn.execute("SELECT COUNT(*) AS n FROM products").fetchone()["n"]
@@ -1339,7 +1419,7 @@ def initialize_app(start_watcher=None):
             data = load_workbook_data(WORKBOOK_PATH)
             import_data_into_db(data)
     else:
-        print(f"[Flowerpedia] No hay Excel cargado todavía. El administrador podrá importar current_week.xlsx desde el panel.")
+        print("[Flowerpedia] No hay Excel cargado todavía. El administrador podrá importar current_week.xlsx desde el panel.")
     migrate_product_availability()
     _LAST_WORKBOOK_SIGNATURE = workbook_signature()
     publish_public_site()
@@ -1637,7 +1717,7 @@ def public_catalog_json():
     groups = get_catalog_groups(local_images=True)
     return jsonify({
         "app": "Flowerpedia",
-        "version": "0.3.7",
+        "version": "0.3.9",
         "products": [public_group(group) for group in groups],
         "farms": [{"Nombre": farm.get("Nombre"), "Llegada": farm.get("Llegada") or "-"} for farm in get_farms()],
         "stats": {"products": len(groups), "rows": len(get_rows()), "farms": len(get_farms())},
@@ -1981,14 +2061,8 @@ def api_admin_upload_media(key):
             conn.execute("INSERT OR REPLACE INTO product_media(product_key,images_json) VALUES(?,?)",
                          (key, json.dumps(images, ensure_ascii=False)))
         invalidate_catalog_cache()
-        publish_result = publish_public_site(sync_uploads=False)
-        # Copy only the new files, instead of rescanning and copying the entire image archive.
-        public_uploads = PROJECT_DIR / "assets" / "uploads"
-        for rel in added_paths:
-            source = UPLOAD_DIR / rel
-            destination = public_uploads / rel
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(source, destination)
+        # Incremental publication copies only new/changed image files, then mirrors them to docs/.
+        publish_result = publish_public_site(sync_uploads=True)
         return jsonify({"ok": True, "images": product_images(key, local=True),
                         "publishWarning": None if publish_result.get("ok") else publish_result.get("message")})
 
@@ -2252,7 +2326,9 @@ def api_admin_import():
 def api_admin_publish():
     try:
         sync_result = publish_public_site() or {"ok": False, "message": "No se pudo actualizar el catálogo."}
-        message = "Flowerpedia ha actualizado el catálogo del servidor. " + sync_result.get("message", "")
+        if not sync_result.get("ok"):
+            return jsonify({"ok": False, "error": sync_result.get("message", "No se pudo actualizar el catálogo.")}), 500
+        message = "Flowerpedia ha actualizado los archivos públicos. " + sync_result.get("message", "")
         return jsonify({"ok": True, "message": message, "database": {"type": "SQLite", "persistent": True}})
     except Exception as exc:
         return jsonify({"ok": False, "error": str(exc)}), 400
@@ -2269,7 +2345,7 @@ def admin_export_excel():
 
 @app.get("/health")
 def health():
-    return jsonify({"ok": True, "app": "Flowerpedia", "version": "0.3.7"})
+    return jsonify({"ok": True, "app": "Flowerpedia", "version": "0.3.9"})
 
 
 def open_admin_when_ready():
@@ -2283,7 +2359,7 @@ def open_admin_when_ready():
                 if (
                     response.status == 200
                     and payload.get("app") == "Flowerpedia"
-                    and payload.get("version") == "0.3.7"
+                    and payload.get("version") == "0.3.9"
                 ):
                     webbrowser.open_new_tab(admin_url)
                     return
@@ -2295,7 +2371,7 @@ def open_admin_when_ready():
 
 def start_server():
     initialize_app()
-    print("\nFlowerpedia v0.3.7")
+    print("\nFlowerpedia v0.3.9")
     print(f"Excel activo: {WORKBOOK_PATH}")
     print("Sincronización Excel ↔ Flowerpedia: activa (revisión cada 2,5 segundos)")
     print("Catálogo local: http://127.0.0.1:5000")
